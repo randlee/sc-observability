@@ -38,9 +38,23 @@ The transport got a hardening pass in the same release: detached OTLP batches dr
 
 ---
 
-## Skipped / noted
+## Tauri/TypeScript Developer
 
-- **TypeScript / Tauri (`sc-observability-tauri`, `@sc-observability/client`)** — the `sc-observability-tauri` adapter crate is published to crates.io and receives the canonical v2 failure projection, but the SSOT (`user-stories.md`) has no dedicated TypeScript/Tauri persona, so no section is included this release.
+**As a Tauri/TypeScript developer, I want front-end logging that routes through the Tauri host into the shared observability runtime, so that my desktop app's UI and Rust backend instrument consistently.**
+
+The Tauri surface is a consumer of the same canonical v2 contract as every other binding: the DTO schema's v2 failure projection is what `sc-observability-tauri` and the generated-schema `@synaptic-canvas/sc-observability` client deserialize, so an error that starts in the Rust host arrives at the front end in the same tagged shape rather than a hand-mapped variant. Host-stamped provenance is unchanged — the host still owns service, identity, timestamps, and protected fields, so a logging call cannot forge them.
+
+Compatibility is also identical to the rest of the release. Every released 1.4.1 Tauri plugin item keeps its signature and behaviour behind the default-on `v1` feature; nothing was removed. Building the crate with `default-features = false` is the check that your front end has moved off the v1 surface before the deprecation window closes.
+
+---
+
+## Agent Orchestrator
+
+**As an agent orchestrator, I want to submit my agent fleet's logs, spans, metrics, and profiles to a central OTLP collector through a durable, at-least-once client, so that I can observe and coordinate agents running across hosts and sessions.**
+
+v1.5.0 ships the library side of fleet telemetry rather than a new command: `SubmissionEnvelope` fixes the submission contract, and `DurableTelemetryClient` (feature `durable-store`) adds a durable local store, a drain path, and OTLP/JSON encoders for every signal. Collector partial-success rejections are honored, so a batch that is partly accepted is tracked accurately instead of being dropped or double-sent — the failure mode that makes an at-least-once claim real rather than aspirational.
+
+The `sc-otel` CLI that puts this behind a stable automation envelope is a later release; treat 1.5.0 as the client contract an orchestrator builds on, with detached batches draining before shutdown, a failed terminal shutdown replaying to later callers, and admitted export failures surfacing at flush.
 
 ---
 
