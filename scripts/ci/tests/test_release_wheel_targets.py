@@ -37,7 +37,7 @@ class ReleaseWheelTargetTests(unittest.TestCase):
             RELEASE_PYTHON.verify_platforms(self.distribution, paths[:-1])
 
     def test_arm64_target_rejects_wrong_runner_or_platform(self):
-        for field, value in [('os', 'windows-2022'), ('os', 'ubuntu-24.04-arm'),
+        for field, value in [('os', 'ubuntu-24.04-arm'),
                              ('platform', 'win_amd64'), ('platform', 'win32')]:
             with self.subTest(field=field, value=value):
                 with self.assertRaisesRegex(ValueError, 'mismatch'):

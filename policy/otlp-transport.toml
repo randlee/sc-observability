@@ -61,7 +61,7 @@ features = []
 default_features = true
 
 [transport.tokio]
-version = "=1.53.1"
+version = "=1.53.3"
 backends = ["otlp-sdk", "sync-http"]
 features = ["rt", "rt-multi-thread", "macros", "time", "sync"]
 default_features = true
@@ -77,7 +77,7 @@ tonic-prost = "0.14.6"
 tonic-types = "0.14.6"
 
 [transport.rusqlite]
-version = "=0.40.2"
+version = "=0.41.0"
 backends = ["durable-store"]
 features = ["bundled"]
 default_features = false
