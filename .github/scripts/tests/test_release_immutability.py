@@ -15,17 +15,18 @@ from test_install import INSTALL
 
 def query_for(releases=None):
     def query(path):
+        assert "immutable-releases" not in path, "repository setting needs Administration:read; never read it"
         return 200, releases or []
     return query
 
 
-def test_repository_settings_endpoint_never_queried():
+def test_repository_setting_is_never_read():
     calls = []
     def query(path):
         calls.append(path)
         return 200, []
-    assert check("owner/repo", "v1.2.3", query=query) == {"release_state": "absent"}
-    assert not any(path.endswith("immutable-releases") for path in calls)
+    assert check("owner/repo", "v1.2.3", query=query)["release_state"] == "absent"
+    assert calls == ["repos/owner/repo/releases?per_page=100&page=1"]
 
 
 @pytest.mark.parametrize("release,state", [
@@ -33,7 +34,7 @@ def test_repository_settings_endpoint_never_queried():
     ({"tag_name": "v1.2.3", "draft": True, "immutable": False}, "draft"),
     ({"tag_name": "v1.2.3", "draft": False, "immutable": True}, "immutable"),
 ])
-def test_enabled_repository_new_draft_and_existing_immutable_release(release, state):
+def test_new_draft_and_existing_immutable_release(release, state):
     query = query_for(releases=[release] if release else [])
     assert check("owner/repo", "v1.2.3", query=query)["release_state"] == state
     if state == "immutable":
@@ -66,7 +67,7 @@ def test_inventory_error_not_absence_and_pagination_finds_existing_release():
     assert check("owner/repo", "v1.2.3", query=query)["release_state"] == "immutable"
     assert len(calls) == 2
     with pytest.raises(ImmutabilityError, match="inventory unavailable"):
-        check("owner/repo", "v1.2.3", query=lambda p: (403, None))
+        check("owner/repo", "v1.2.3", query=lambda _: (403, None))
 
 
 def test_api_transport_is_bounded_read_only_and_does_not_echo_failure_body():

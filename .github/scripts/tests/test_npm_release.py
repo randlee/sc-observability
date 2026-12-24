@@ -16,7 +16,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import npm_release as npm
 from release_manifest import _public_registry_checks, load_channel_contracts
-from shell_helpers import bash_command, bash_environment
 from test_install import INSTALL, InstallValuesTests
 
 
@@ -133,25 +132,6 @@ def test_failed_publish_preserves_redacted_diagnostic(release):
     assert "Authorization=<redacted>" in message
 
 
-@pytest.mark.parametrize("stream", ["stdout", "stderr"])
-def test_failed_publish_redacts_quoted_json_credentials(release, stream):
-    manifest, directory, _ = release
-    failed = subprocess.CompletedProcess(
-        [], 1,
-        **{stream: '{"token": "synthetic-token", "authorization":"Bearer synthetic-bearer"}',
-           "stderr" if stream == "stdout" else "stdout": "unrelated diagnostic"},
-    )
-    with patch.object(npm, "registry_version", side_effect=[None, None]), patch.object(npm.subprocess, "run", return_value=failed):
-        with pytest.raises(RuntimeError) as error:
-            npm.publish(manifest, "v1.2.3", directory, dry_run=False)
-    message = str(error.value)
-    assert "synthetic-token" not in message
-    assert "synthetic-bearer" not in message
-    assert '\\"token\\": \\"<redacted>\\"' in message
-    assert '\\"authorization\\":\\"<redacted>\\"' in message
-    assert "unrelated diagnostic" in message
-
-
 def test_failed_publish_preserves_stdout_and_stderr(release):
     manifest, directory, _ = release
     failed = subprocess.CompletedProcess([], 1, stdout="upstream response body", stderr="cli warning")
@@ -207,40 +187,12 @@ def test_unsafe_source_rejected():
         npm.packages({"npm_packages": [{"name": "example", "source": "../escape"}], "channels": {"npm": {}}})
 
 
-def test_mixed_scopes_rejected():
-    with pytest.raises(ValueError, match="consistent scope"):
-        npm.packages({"npm_packages": [{"name": "@one/a", "source": "a"}, {"name": "@two/b", "source": "b"}], "channels": {"npm": {}}})
-
-
-def test_source_lockfile_identity_must_match(release, monkeypatch):
-    manifest, directory, _ = release
-    monkeypatch.chdir(directory)
-    source = directory / "bindings/typescript"
-    source.mkdir(parents=True)
-    (source / "package.json").write_text(json.dumps({"name": "@example/client", "version": "1.2.3"}))
-    (source / "package-lock.json").write_text(json.dumps({"name": "@example/client", "version": "1.2.3", "packages": {"": {"name": "@other/client", "version": "1.2.3"}}}))
-    with pytest.raises(ValueError, match="lockfile"):
-        npm.validate_sources(manifest, "1.2.3")
-
-
-def test_source_lockfile_top_level_identity_must_match(release, monkeypatch):
-    manifest, directory, _ = release
-    monkeypatch.chdir(directory)
-    source = directory / "bindings/typescript"
-    source.mkdir(parents=True)
-    (source / "package.json").write_text(json.dumps({"name": "@example/client", "version": "1.2.3"}))
-    (source / "package-lock.json").write_text(json.dumps({"name": "@stale/client", "version": "1.2.3", "packages": {"": {"name": "@example/client", "version": "1.2.3"}}}))
-    with pytest.raises(ValueError, match="top-level"):
-        npm.validate_sources(manifest, "1.2.3")
-
-
 def test_build_uses_lockfile_and_never_publishes(release, monkeypatch):
     manifest, directory, path = release
     monkeypatch.chdir(directory)
     source = directory / "bindings/typescript"
     source.mkdir(parents=True)
     (source / "package.json").write_text(json.dumps({"name": "@example/client", "version": "1.2.3"}))
-    (source / "package-lock.json").write_text(json.dumps({"name": "@example/client", "version": "1.2.3", "packages": {"": {"name": "@example/client", "version": "1.2.3"}}}))
     with patch.object(npm.subprocess, "run") as run:
         npm.build(manifest, "v1.2.3", directory)
     assert [call.args[0][:2] for call in run.call_args_list] == [["npm", "ci"], ["npm", "run"], ["npm", "pack"]]
@@ -253,7 +205,6 @@ def test_version_mismatch_fails_before_build(release, monkeypatch):
     source = directory / "bindings/typescript"
     source.mkdir(parents=True)
     (source / "package.json").write_text(json.dumps({"name": "@example/client", "version": "0.0.1"}))
-    (source / "package-lock.json").write_text(json.dumps({"name": "@example/client", "version": "0.0.1", "packages": {"": {"name": "@example/client", "version": "0.0.1"}}}))
     with patch.object(npm.subprocess, "run") as run:
         with pytest.raises(ValueError, match="source npm"):
             npm.build(manifest, "v1.2.3", directory)
@@ -295,7 +246,7 @@ def test_workflow_credential_and_artifact_contract():
 
 def test_node24_runtime_floors():
     import re
-    floors = {"checkout": 5, "setup-python": 6, "setup-node": 6, "cache": 5, "upload-artifact": 6, "download-artifact": 7}
+    floors = {"setup-go": 6, "checkout": 5, "setup-python": 6, "setup-node": 6, "cache": 5, "upload-artifact": 6, "download-artifact": 7}
     # Consumers retain independent workflows/actions outside the vendored kit.
     # The source inventory guard in test_release_artifacts keeps these shared
     # inventories complete without imposing kit policy on caller-owned CI.
@@ -321,11 +272,8 @@ def test_download_step_requires_immutable_release(tmp_path, immutable, expected)
     gh = tmp_path / 'gh'
     gh.write_text('#!/bin/sh\nif [ "$1" = api ]; then\n  printf \'%s\\n\' \'{"immutable":' + str(immutable).lower() + ',"draft":false}\'\nelse\n  touch downloaded\nfi\n')
     gh.chmod(0o755)
-    env = bash_environment(
-        {**os.environ, 'RELEASE_TAG': 'v1.2.3', 'RELEASE_REPOSITORY': 'example/project'},
-        prepend_path=tmp_path,
-    )
-    result = subprocess.run([*bash_command(), '-c', step['run']], cwd=tmp_path, env=env, capture_output=True)
+    env = {**os.environ, 'PATH': str(tmp_path) + os.pathsep + os.environ['PATH'], 'RELEASE_TAG': 'v1.2.3', 'RELEASE_REPOSITORY': 'example/project'}
+    result = subprocess.run(['bash', '-c', step['run']], cwd=tmp_path, env=env, capture_output=True)
     assert result.returncode == expected
     assert (tmp_path / 'downloaded').exists() is immutable
 
@@ -335,7 +283,6 @@ def test_lockstep_blocks_unsuitable_npm_sources_before_tag(tmp_path, override):
     source = tmp_path / 'bindings/client'
     source.mkdir(parents=True)
     (source / 'package.json').write_text(json.dumps({'name':'@example/client','version':'1.2.3',**override}))
-    (source / 'package-lock.json').write_text(json.dumps({'name':'@example/client','version':'1.2.3','packages': {'': {'name':'@example/client','version':'1.2.3'}}}))
     (tmp_path / 'Cargo.toml').write_text('[workspace.package]\nversion="1.2.3"\n')
     manifest = tmp_path / 'publish.toml'
     manifest.write_text('[[npm_packages]]\nname="@example/client"\nsource="bindings/client"\n[channels.npm]\nworkflow="npm-publish.yml"\ndispatch_inputs={}\n')
@@ -347,14 +294,13 @@ def test_lockstep_blocks_unsuitable_npm_sources_before_tag(tmp_path, override):
 def test_lockstep_accepts_public_matching_npm_source(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path/'package.json').write_text(json.dumps({'name':'example','version':'1.2.3','private':False}))
-    (tmp_path/'package-lock.json').write_text(json.dumps({'name':'example','version':'1.2.3','packages': {'': {'name':'example','version':'1.2.3'}}}))
     npm.validate_sources({'npm_packages':[{'name':'example','source':'.'}],'channels':{'npm':{}}},'1.2.3')
 
 
 def test_exact_release_commit_is_checked_instead_of_dispatch_checkout():
     manifest = '[[npm_packages]]\nname="example"\nsource="client"\n[channels.npm]\nworkflow="npm-publish.yml"\ndispatch_inputs={}\n'
     sha = 'a' * 40
-    with patch.object(npm.subprocess,'check_output',side_effect=[manifest,json.dumps({'name':'example','version':'0.0.1'}),json.dumps({'packages': {'': {'name':'example','version':'0.0.1'}}})]) as git:
+    with patch.object(npm.subprocess,'check_output',side_effect=[manifest,json.dumps({'name':'example','version':'0.0.1'})]) as git:
         with pytest.raises(ValueError,match='identity/version/private'):
             npm.check_release_source('release/publish-artifacts.toml','v1.2.3',sha)
     assert git.call_args_list[0].args[0] == ['git','show',sha+':release/publish-artifacts.toml']
@@ -368,20 +314,36 @@ def test_npm_checks_precede_tag_creation_and_registry_jobs():
     lockstep = next(i for i,step in enumerate(steps) if 'verify-version-lockstep' in step.get('run',''))
     tag_index = next(i for i,step in enumerate(steps) if step.get('id') == 'release-ref')
     assert lockstep < tag_index
-    script = steps[tag_index]['run']
+    tag_job = workflow['jobs']['tag-release']
+    assert {'gate-and-tag', 'build-npm'} <= set(tag_job['needs'])
+    script = next(step for step in tag_job['steps'] if step.get('id') == 'release-tag')['run']
     exact_source = next(i for i,step in enumerate(steps) if 'npm_release.py check-source' in step.get('run',''))
     assert lockstep < exact_source < tag_index
     assert steps[exact_source]['env']['RELEASE_SHA'] == '${{ steps.release_gate.outputs.release_sha }}'
     assert '--source-ref "$RELEASE_SHA"' in steps[exact_source]['run']
-    assert script.index('git tag "$tag"') < script.index('git push origin "$tag"')
+    assert script.index('git tag "$RELEASE_TAG"') < script.index('git push origin "$RELEASE_TAG"')
     assert 'continue-on-error' not in steps[exact_source]
     for name in ['build-npm','publish']:
         needs = workflow['jobs'][name]['needs']
         assert needs == 'gate-and-tag' or 'gate-and-tag' in needs
 
 
-@pytest.mark.parametrize('scheme', ['Basic', 'token', 'Bearer'])
-def test_diagnostic_redacts_entire_authorization_value(scheme):
-    text = npm._safe_diagnostic(f'Authorization: {scheme} SYNTHETIC_SECRET\nE403 permission denied')
-    assert 'SYNTHETIC_SECRET' not in text
-    assert 'E403 permission denied' in text
+@pytest.mark.parametrize("secret", [
+    "//registry.npmjs.org/:_authToken=SYNTHETIC_SECRET",
+    "https://user:SYNTHETIC_SECRET@registry.npmjs.org/pkg",
+    '{"authToken":"SYNTHETIC_SECRET"}',
+])
+def test_npm_failure_is_a_complete_fenced_worker_result(release, secret):
+    from worker_result import parse_fenced_result
+    manifest, directory, _ = release
+    failed = subprocess.CompletedProcess([], 1, stdout=secret, stderr="E403 publish denied")
+    with patch.object(npm, "registry_version", side_effect=[None, None]), patch.object(npm.subprocess, "run", return_value=failed):
+        with pytest.raises(npm.NpmPublicationError) as error:
+            npm.publish(manifest, "v1.2.3", directory, dry_run=False)
+    report = parse_fenced_result(str(error.value))
+    assert report["channel"] == "npm"
+    assert report["exit_status"] == 1
+    assert report["checks"] == [{"kind": "npm_publish", "status": "failed"}]
+    assert report["required_checks"] == []
+    assert "E403 publish denied" in report["sanitized_diagnostic"]
+    assert "SYNTHETIC_SECRET" not in str(error.value)

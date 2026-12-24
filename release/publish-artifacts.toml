@@ -11,6 +11,7 @@ workspace_toml = "Cargo.toml"
 sc_lint_source_revision = "ba2d9bf622c1604e3f017c728040906b90e71bce"
 rust_toolchain = "1.94.1"
 
+
 [[release_targets]]
 target = "x86_64-unknown-linux-gnu"
 os = "ubuntu-latest"
@@ -23,10 +24,6 @@ archive = "tar.gz"
 target = "x86_64-pc-windows-msvc"
 os = "windows-latest"
 archive = "zip"
-
-[[release_binaries]]
-name = "sc-otel"
-bundled_paths = [{ source = "docs/manual/sc-otel", destination = "share/doc/sc-otel", homebrew_destination_components = ["doc", "sc-otel"] }]
 
 [[crates]]
 artifact = "sc-observability-types"
@@ -99,6 +96,9 @@ publish = true
 publish_order = 10
 wait_after_publish_seconds = 0
 
+[[release_binaries]]
+name = "sc-otel"
+bundled_paths = [{ source = "docs/manual/sc-otel", destination = "share/doc/sc-otel", homebrew_destination_components = ["doc", "sc-otel"] }]
 
 [[python_packages]]
 artifact = "sc-observability-py-wheel"
