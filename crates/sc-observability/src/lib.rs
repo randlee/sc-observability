@@ -3218,6 +3218,93 @@ mod canonical_behavior_tests {
         signal.release_delay();
     }
 
+    /// A logger whose writer is held in a maintenance pass and whose queue of one is full.
+    fn logger_with_held_writer_and_full_queue(
+        root: &TestRoot,
+        signal: &Arc<crate::maintenance::TestPassDelaySignal>,
+    ) -> CanonicalLogger {
+        let mut config = LoggerConfig::default_for(service_name(), root.path_buf());
+        config.queue_capacity = 1;
+        config.retained_log_policy.maintenance_cadence =
+            MaintenanceCadence::new(Duration::from_millis(5));
+        config.maintenance_test_pass_delay = Some(Duration::ZERO);
+        signal.block_delay_until_released();
+        config.maintenance_test_pass_signal = Some(signal.clone());
+        let logger = CanonicalLogger::new(config).expect("logger");
+        logger.log(log_event(service_name())).expect("initial log");
+        assert!(signal.wait_for_state(
+            TEST_WATCHDOG,
+            crate::maintenance::TestPassDelaySignal::is_active
+        ));
+        logger
+            .try_log(log_event(service_name()))
+            .expect("one event fits in the queue");
+        logger
+    }
+
+    #[test]
+    fn flush_with_timeout_returns_when_the_queue_is_full_and_the_writer_is_stuck() {
+        let root = temp_path("flush-full-queue-timeout");
+        let signal = Arc::new(crate::maintenance::TestPassDelaySignal::default());
+        let _release_delay = signal.release_on_drop();
+        let logger = logger_with_held_writer_and_full_queue(&root, &signal);
+
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+        let flush = std::thread::spawn(move || {
+            let flushed = logger.flush_with_timeout(Duration::from_millis(10));
+            let _ = finished_tx.send(());
+            (flushed, logger)
+        });
+        finished_rx
+            .recv_timeout(TEST_WATCHDOG)
+            .expect("the flush limit must also cover the wait for room in the queue");
+        assert!(signal.is_active(), "the writer must still be held");
+        let (flushed, logger) = flush.join().expect("flush thread");
+        let error = flushed.expect_err("a stuck writer cannot have flushed");
+        assert_eq!(error.diagnostic().code, error_codes::LOGGER_WRITER_DEGRADED);
+        assert_eq!(logger.health().flush_errors_total, 1);
+    }
+
+    #[test]
+    fn flush_succeeds_again_after_a_timeout_on_a_full_queue() {
+        let root = temp_path("flush-full-queue-recovers");
+        let signal = Arc::new(crate::maintenance::TestPassDelaySignal::default());
+        let _release_delay = signal.release_on_drop();
+        let logger = logger_with_held_writer_and_full_queue(&root, &signal);
+        logger
+            .flush_with_timeout(Duration::from_millis(10))
+            .expect_err("the writer is held");
+
+        signal.release_delay();
+        logger
+            .flush_with_timeout(TEST_WATCHDOG)
+            .expect("the writer goes on");
+        let written =
+            std::fs::read_to_string(default_log_path(&root, &service_name())).expect("log file");
+        assert_eq!(written.lines().count(), 2);
+    }
+
+    #[test]
+    fn flush_waits_for_room_in_a_queue_that_is_often_full() {
+        const ROUNDS: usize = 100;
+        const EVENTS: usize = 3;
+        let root = temp_path("flush-waits-for-room");
+        let mut config = LoggerConfig::default_for(service_name(), root.path_buf());
+        config.queue_capacity = 1;
+        let logger = CanonicalLogger::new(config).expect("logger");
+        for round in 1..=ROUNDS {
+            for _ in 0..EVENTS {
+                logger.log(log_event(service_name())).expect("log");
+            }
+            logger
+                .flush_with_timeout(TEST_WATCHDOG)
+                .expect("the flush gets its turn in the queue");
+            let written = std::fs::read_to_string(default_log_path(&root, &service_name()))
+                .expect("log file");
+            assert_eq!(written.lines().count(), round * EVENTS);
+        }
+    }
+
     #[derive(Default)]
     struct CanonicalCountingSink {
         writes: AtomicU64,

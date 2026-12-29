@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `flush_with_timeout` (and `flush`) no longer waits without limit when the log
+  queue is full and the writer thread is stuck in a sink. The limit now also
+  covers the wait for room in the queue.
+
 ## [1.5.0] - Unreleased
 
 This is a compatible 1.x release. Every public API released in 1.4.1 remains
