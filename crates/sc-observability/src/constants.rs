@@ -27,6 +27,9 @@ pub(crate) const DEFAULT_LOG_BATCH_SIZE: usize = 64;
 /// Internal maximum time the writer thread waits to coalesce a partial batch
 /// before writing it.
 pub(crate) const DEFAULT_WRITER_BATCH_TIMEOUT: Duration = Duration::from_millis(5);
+/// Internal wait between two attempts to queue a flush request while the queue is
+/// full.
+pub(crate) const FLUSH_ADMISSION_RETRY: Duration = Duration::from_millis(1);
 /// Default maximum active-log size before rotation.
 pub const DEFAULT_ROTATION_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Default number of rotated files retained beside the active log.

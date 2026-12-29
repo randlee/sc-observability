@@ -147,24 +147,18 @@ impl WriterRuntime {
         self.writer_tracker.record_queue_full_drop()
     }
 
+    /// Flushes every record queued before this call, within `timeout`.
+    ///
+    /// The limit covers both waits: for room in the queue and for the writer to finish.
     pub(crate) fn flush_with_timeout(&self, timeout: Duration) -> Result<(), FlushError> {
+        // `None` when the deadline is past what `Instant` can hold: then there is no limit.
+        let deadline = Instant::now().checked_add(timeout);
         let (tx, rx) = mpsc::channel();
-        self.sender
-            .send(WriterCommand::Flush(tx))
-            .map_err(|_| FlushError::Drain {
-                context: Box::new(ErrorContext::new(
-                    error_codes::LOGGER_WRITER_DEGRADED,
-                    "writer thread is not available for flush",
-                    Remediation::recoverable(
-                        "inspect logger writer-thread health",
-                        [
-                            "inspect logger.health().writer_state",
-                            "inspect logger.health().last_writer_error",
-                        ],
-                    ),
-                )),
-            })?;
-        match rx.recv_timeout(timeout) {
+        self.enqueue_flush(tx, timeout, deadline)?;
+        let left = deadline.map_or(timeout, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        match rx.recv_timeout(left) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(summary)) => Err(FlushError::Drain {
                 context: Box::new(
@@ -182,23 +176,7 @@ impl WriterRuntime {
                     .cause(summary.message.clone()),
                 ),
             }),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(FlushError::Drain {
-                context: Box::new(ErrorContext::new(
-                    error_codes::LOGGER_WRITER_DEGRADED,
-                    format!(
-                        "writer thread did not complete flush within {}ms",
-                        timeout.as_millis()
-                    ),
-                    Remediation::recoverable(
-                        "inspect logger writer-thread health",
-                        [
-                            "inspect logger.health().writer_state",
-                            "inspect logger.health().last_writer_error",
-                            "retry the flush after the writer recovers",
-                        ],
-                    ),
-                )),
-            }),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(flush_timed_out(timeout)),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(FlushError::Drain {
                 context: Box::new(ErrorContext::new(
                     error_codes::LOGGER_WRITER_DEGRADED,
@@ -212,6 +190,47 @@ impl WriterRuntime {
                     ),
                 )),
             }),
+        }
+    }
+
+    /// Queues a flush request, waiting for room in the queue until `deadline` at the latest.
+    ///
+    /// `SyncSender` has no stable send with a time limit, and a plain `send` waits for as long as
+    /// the queue stays full, which is forever when a sink never returns.
+    fn enqueue_flush(
+        &self,
+        done: mpsc::Sender<Result<(), DiagnosticSummary>>,
+        timeout: Duration,
+        deadline: Option<Instant>,
+    ) -> Result<(), FlushError> {
+        let mut command = WriterCommand::Flush(done);
+        loop {
+            command = match self.sender.try_send(command) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::TrySendError::Full(command)) => command,
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    return Err(FlushError::Drain {
+                        context: Box::new(ErrorContext::new(
+                            error_codes::LOGGER_WRITER_DEGRADED,
+                            "writer thread is not available for flush",
+                            Remediation::recoverable(
+                                "inspect logger writer-thread health",
+                                [
+                                    "inspect logger.health().writer_state",
+                                    "inspect logger.health().last_writer_error",
+                                ],
+                            ),
+                        )),
+                    });
+                }
+            };
+            let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return Err(flush_timed_out(timeout));
+            }
+            thread::sleep(left.map_or(constants::FLUSH_ADMISSION_RETRY, |left| {
+                left.min(constants::FLUSH_ADMISSION_RETRY)
+            }));
         }
     }
 
@@ -298,6 +317,26 @@ impl WriterRuntime {
     #[cfg(test)]
     pub(crate) fn test_pass_signal(&self) -> Option<&Arc<TestPassDelaySignal>> {
         self.test_pass_signal.as_ref()
+    }
+}
+
+fn flush_timed_out(timeout: Duration) -> FlushError {
+    FlushError::Drain {
+        context: Box::new(ErrorContext::new(
+            error_codes::LOGGER_WRITER_DEGRADED,
+            format!(
+                "writer thread did not complete flush within {}ms",
+                timeout.as_millis()
+            ),
+            Remediation::recoverable(
+                "inspect logger writer-thread health",
+                [
+                    "inspect logger.health().writer_state",
+                    "inspect logger.health().last_writer_error",
+                    "retry the flush after the writer recovers",
+                ],
+            ),
+        )),
     }
 }
 
